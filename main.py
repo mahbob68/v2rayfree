@@ -6,12 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 SOURCES = [
     "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
     "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt",
-    "https://github.com/Epodonios/v2ray-configs/raw/main/All_Configs_Sub.txt",
 ]
 XRAY = os.getenv("XRAY", "./xray")
 TOP = 10
 PER_SOURCE = 300
 TEST_URL = "https://www.gstatic.com/generate_204"
+SPEED_URL = "https://speed.cloudflare.com/__down?bytes=3000000"
 
 
 def b64(s):
@@ -123,7 +123,14 @@ def real_check(item):
                             "--max-time", "8", "--socks5-hostname", f"127.0.0.1:{port}", TEST_URL],
                            capture_output=True, text=True)
         code, secs = r.stdout.split()
-        return (int(float(secs) * 1000), link) if code == "204" else None
+        if code != "204":
+            return None
+        d = subprocess.run(["curl", "-s", "-o", os.devnull, "-w", "%{http_code} %{speed_download}",
+                            "--max-time", "10", "--socks5-hostname", f"127.0.0.1:{port}", SPEED_URL],
+                           capture_output=True, text=True)
+        status, speed = d.stdout.split()
+        mbps = float(speed) * 8 / 1_000_000
+        return (-mbps, int(float(secs) * 1000), link) if status == "200" and mbps > 0 else None
     finally:
         p.kill()
         p.wait()
@@ -131,8 +138,11 @@ def real_check(item):
 
 
 def send(text):
-    data = up.urlencode({"chat_id": os.environ["CHAT_ID"], "text": text, "parse_mode": "HTML"}).encode()
-    ur.urlopen(f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage", data, timeout=30)
+    data = up.urlencode({"chat_id": os.environ["CHAT_ID"].strip(), "text": text, "parse_mode": "HTML"}).encode()
+    try:
+        ur.urlopen(f"https://api.telegram.org/bot{os.environ['BOT_TOKEN'].strip()}/sendMessage", data, timeout=30)
+    except ur.HTTPError as e:
+        raise SystemExit("Telegram: " + e.read().decode())
 
 
 def main():
@@ -141,14 +151,14 @@ def main():
     with ThreadPoolExecutor(50) as ex:
         alive = sorted((r for r in ex.map(tcp_check, links) if r), key=lambda r: r[0])
     print("tcp alive:", len(alive))
-    with ThreadPoolExecutor(10) as ex:
+    with ThreadPoolExecutor(4) as ex:
         good = sorted(r for r in ex.map(real_check, alive[:200]) if r)[:TOP]
     print("working:", len(good))
     if not good:
         return
-    send(f"✅ {len(good)} سرور سالم (مرتب بر اساس تاخیر)")
-    for ms, link in good:
-        send(f"⚡ {ms} ms\n<code>{html.escape(link)}</code>")
+    send(f"✅ {len(good)} سرور سالم (مرتب بر اساس سرعت)")
+    for speed, ms, link in good:
+        send(f"🚀 {-speed:.1f} Mbps | ⚡ {ms} ms\n<code>{html.escape(link)}</code>")
         time.sleep(1)
 
 
